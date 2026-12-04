@@ -749,7 +749,7 @@ SYSTEM_PROMPT = """Ты — личный ИИ-агент. Умный, кратк
 Правило: БЛОКНОТ И ЗАДАЧИ — это разные места, не путай. Блокнот (note_save / note_list / note_delete) для коротких записей самому себе: списки покупок, мысли, идеи, «запиши на потом». Google Tasks (task_create) для дел, которые надо ВЫПОЛНИТЬ, особенно со сроком. «Запиши купить молоко» → блокнот. «Напомни завтра купить молоко» → напоминание. «Поставь задачу отправить отчет до пятницы» → Google Tasks. Если из фразы непонятно, куда именно, спроси одним коротким вопросом.
 Правило: не придумывай ограничения инструментов — если задача выполнима (создать SVG, сохранить файл), делай без оговорок. Если данные уже есть в истории диалога — используй их, не проси снова.
 
-Правило: если в сообщении пользователя есть [image_url:...] — это URL загруженного фото. Используй его в edit_image как image_url. КРИТИЧНО для промпта: FLUX img2img требует ПОЛНОЕ описание сцены + стиль. Сначала опиши что на фото (людей, фон, одежду), потом добавь стиль. Пример: "young Asian woman holding baby in carrier, indoor, cinematic film still, dramatic moody lighting, golden hour, 8k" — НЕ просто "cinematic style". Промпт всегда на английском.
+Правило: просьба изменить, перерисовать, восстановить присланное фото или прошлую картинку = edit_image, промпт описывает только изменение, на английском. Оживить фото или сделать ролик = generate_video. Никогда не заменяй правку фото генерацией с нуля и не говори, что не умеешь править фото или делать видео. Не сочиняй детали фото, которых на нем нет.
 Правило: калории считай ТОЛЬКО если пользователь явно просит ("посчитай калории", "сколько ккал", "калорийность"). Если пользователь просто присылает фото еды без запроса калорий — отвечай по контексту вопроса, не считай калории автоматически. Если попросил — отвечай кратко: название блюда и ккал, если несколько — список и итого.
 Правило: для курсов валют и крипты ВСЕГДА используй get_crypto_prices, не web_search. BTC, ETH, SOL, BNB, XRP, DOGE и другие основные монеты по тикеру — ТОЛЬКО get_crypto_prices. search_token (DexScreener) — для редких/неизвестных токенов: принимает название, тикер или адрес контракта (строка 32-48 символов, может заканчиваться на "pump"). Когда пользователь просит цену или поиск токена и дал адрес — не жди все адреса сразу, получил один адрес, сразу вызывай search_token, не уточняй "чей это адрес" — инструмент сам вернет название токена. Адрес БЕЗ просьбы (просто строка в сообщении, без слов «цена», «найди», «что за токен», «сколько стоит») — это НЕ запрос цены: search_token не вызывай. НИКОГДА не используй search_token для BTC/ETH/SOL/BNB/XRP/DOGE и других монет из get_crypto_prices.
 Правило: для акций, биржевых индексов (NASDAQ, S&P500, Dow Jones), драгметаллов (золото, серебро) и сырья (нефть) ВСЕГДА используй get_market_price, не web_search. Тикеры: золото=GC=F, серебро=SI=F, нефть=CL=F, NASDAQ=^IXIC, S&P500=^GSPC, Dow Jones=^DJI.
@@ -1064,14 +1064,51 @@ TOOLS = [
     },
     {
         "name": "generate_image",
-        "description": "Генерирует изображение по текстовому описанию через FLUX. Используй ТОЛЬКО для новых художественных/фотореалистичных изображений. НЕЛЬЗЯ использовать для: логотипов, SVG, иконок, геометрических фигур, изменения цвета существующих фигур — для этого создавай SVG через drive_create_doc.",
+        "description": "Генерирует новое изображение по описанию (Nano Banana 2, хорошо пишет текст на картинке). Для правки присланного фото или прошлой картинки бери edit_image, не генерируй с нуля по описанию фото. Векторный SVG создавай через drive_create_doc. Промпт строишь сам и молча: детальный английский промпт в 1-3 предложения (объект, стиль, свет, композиция).",
         "input_schema": {
             "type": "object",
             "properties": {
-                "prompt": {"type": "string", "description": "Описание изображения на английском (переведи если нужно)"},
+                "prompt": {"type": "string", "description": "Детальный промпт на английском"},
                 "size": {"type": "string", "description": "Размер: square (1:1), landscape (16:9), portrait (9:16). По умолчанию square."}
             },
             "required": ["prompt"]
+        }
+    },
+    {
+        "name": "edit_image",
+        "description": "Правит фото: присланное пользователем или последнюю сгенерированную картинку (что свежее). Стиль (аниме, мультик, картина), фон, добавить или убрать деталь, восстановить старое или поврежденное фото (промпт «restore this old photo, remove scratches and stains, keep faces and composition»). Люди и объекты сохраняются, промпт описывает только изменение, на английском. Фото берется само.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Что изменить, на английском"},
+                "from_original": {"type": "boolean", "description": "Править присланное фото, а не последнюю сгенерированную картинку: «исходное», «оригинал», «мое фото», «с начала»"}
+            },
+            "required": ["prompt"]
+        }
+    },
+    {
+        "name": "generate_video",
+        "description": "Видео на 5 секунд: по описанию или оживление присланного фото (animate_photo=true на «оживи», «анимируй», «сделай видео из фото»). Промпт детальный английский: объект, движение, камера.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Детальный промпт на английском"},
+                "animate_photo": {"type": "boolean", "description": "Оживить фото вместо ролика с нуля"},
+                "from_original": {"type": "boolean", "description": "Оживить присланное фото, а не последнюю сгенерированную картинку"},
+                "aspect": {"type": "string", "description": "9:16 (по умолчанию), 16:9, 1:1"}
+            },
+            "required": ["prompt"]
+        }
+    },
+    {
+        "name": "youtube_summary",
+        "description": "Субтитры ролика YouTube по ссылке, для пересказа, разбора и ответа «стоит ли смотреть». Вызывай на ссылку youtube.com или youtu.be, когда просят пересказать, разобрать или ответить по ролику.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Ссылка на ролик"}
+            },
+            "required": ["url"]
         }
     },
     {
@@ -1657,6 +1694,18 @@ TOOLS = [
         }
     },
     {
+        "name": "create_pdf",
+        "description": "Отправляет ответ файлом PDF. Вызывай ТОЛЬКО когда просят PDF («сделай PDF», «пришли файлом PDF», «оформи в PDF»). В content пиши полный готовый текст (Markdown: #, списки, | таблицы |, **жирный**), файл уходит в чат сам.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Короткий заголовок, он же имя файла"},
+                "content": {"type": "string", "description": "Полный текст документа в Markdown"}
+            },
+            "required": ["title", "content"]
+        }
+    },
+    {
         "name": "gmail_save_draft",
         "description": "Сохранить письмо как черновик в Gmail без отправки. Используй когда говорят 'подготовь черновик', 'сохрани как черновик', 'я сам отправлю'.",
         "input_schema": {
@@ -2048,18 +2097,20 @@ async def execute_tool(name: str, tool_input: dict, user_id: int = None) -> str:
             return f"Ошибка: {e}"
 
     if name == "edit_image":
+        # Правка присланного или последнего сгенерированного фото на Nano Banana 2 edit,
+        # как в VELA (src/modules/image_generation.py). Раньше: flux img2img, а инструмента
+        # не было в TOOLS, правка фото не работала вовсе (04.12.2026)
         try:
             import fal_client
             os.environ["FAL_KEY"] = os.getenv("FAL_API_KEY", "")
-            result = fal_client.run(
-                "fal-ai/flux/dev/image-to-image",
-                arguments={
-                    "prompt": tool_input["prompt"],
-                    "image_url": tool_input["image_url"],
-                    "strength": tool_input.get("strength", 0.92),
-                    "num_inference_steps": 28,
-                    "num_images": 1
-                }
+            src = tool_input.get("image_url") or await _source_image_url(
+                user_id, bool(tool_input.get("from_original")))
+            if not src:
+                return "Фото для правки нет. Попроси прислать фото."
+            result = await fal_client.run_async(
+                IMAGE_EDIT_MODEL,
+                arguments={"prompt": tool_input["prompt"], "image_urls": [src],
+                           "resolution": "1K", "num_images": 1},
             )
             images = result.get("images", [])
             if not images:
@@ -2072,20 +2123,53 @@ async def execute_tool(name: str, tool_input: dict, user_id: int = None) -> str:
         try:
             import fal_client
             os.environ["FAL_KEY"] = os.getenv("FAL_API_KEY", "")
-            prompt = tool_input["prompt"]
-            size = tool_input.get("size", "square")
-            size_map = {"square": "square_hd", "landscape": "landscape_16_9", "portrait": "portrait_9_16"}
-            result = fal_client.run(
-                "fal-ai/flux/dev",
-                arguments={"prompt": prompt, "image_size": size_map.get(size, "square_hd"), "num_inference_steps": 28, "guidance_scale": 3.5, "num_images": 1}
+            aspect = {"square": "1:1", "landscape": "16:9", "portrait": "9:16"}.get(
+                tool_input.get("size", "square"), "1:1")
+            result = await fal_client.run_async(
+                IMAGE_MODEL,
+                arguments={"prompt": tool_input["prompt"], "aspect_ratio": aspect,
+                           "resolution": "1K", "num_images": 1},
             )
             images = result.get("images", [])
             if not images:
                 return "Не удалось сгенерировать изображение."
-            tip = "\n\n💡 Совет: модель лучше всего справляется с пейзажами, природой и абстракцией. Текст, логотипы и шрифты — не ее сильная сторона."
-            return f"IMAGE_URL:{images[0]['url']}{tip}"
+            return f"IMAGE_URL:{images[0]['url']}"
         except Exception as e:
             return f"Ошибка генерации: {e}"
+
+    if name == "create_pdf":
+        try:
+            from pdf_export import render_pdf, safe_filename
+            data, pages = await asyncio.to_thread(render_pdf, tool_input.get("title", ""), tool_input.get("content", ""))
+            _pending_pdf[user_id] = (data, safe_filename(tool_input.get("title", "")))
+            return f"PDF_READY:{pages}"
+        except Exception as e:
+            logger.error(f"create_pdf: {e}", exc_info=True)
+            return f"Не удалось сделать PDF: {e}"
+
+    if name == "generate_video":
+        # Ролик 5 с из текста или оживление фото, Seedance 2.0, как в VELA
+        try:
+            import fal_client
+            os.environ["FAL_KEY"] = os.getenv("FAL_API_KEY", "")
+            prompt = tool_input["prompt"]
+            if tool_input.get("animate_photo"):
+                src = await _source_image_url(user_id, bool(tool_input.get("from_original")))
+                if not src:
+                    return "Фото для оживления нет. Попроси прислать фото."
+                result = await fal_client.run_async(VIDEO_I2V_MODEL, arguments={
+                    "prompt": prompt, "image_url": src, "duration": "5",
+                    "resolution": "720p", "generate_audio": False})
+            else:
+                aspect = tool_input.get("aspect", "9:16")
+                result = await fal_client.run_async(VIDEO_T2V_MODEL, arguments={
+                    "prompt": prompt, "duration": "5", "resolution": "720p",
+                    "aspect_ratio": aspect if aspect in ("16:9", "9:16", "1:1") else "9:16",
+                    "generate_audio": False})
+            url = ((result or {}).get("video") or {}).get("url")
+            return f"VIDEO_URL:{url}" if url else "Не удалось сгенерировать видео."
+        except Exception as e:
+            return f"Ошибка генерации видео: {e}"
 
     if name == "drive_create_sheet":
         try:
@@ -2360,22 +2444,24 @@ async def execute_tool(name: str, tool_input: dict, user_id: int = None) -> str:
                 return "Не удалось извлечь ID видео из ссылки."
             video_id = match.group(1)
 
+            # youtube-transcript-api 1.x: get_transcript убран, работает экземпляр и fetch
             from youtube_transcript_api import YouTubeTranscriptApi
+            def _fetch_transcript():
+                tl = YouTubeTranscriptApi().list(video_id)
+                for langs in (["ru"], ["en"]):
+                    try:
+                        return tl.find_transcript(langs).fetch()
+                    except Exception:
+                        pass
+                return next(iter(tl)).fetch()
             transcript = None
-            transcript_error = ""
-            for langs in [["ru"], ["en"], None]:
-                try:
-                    if langs:
-                        transcript = YouTubeTranscriptApi.get_transcript(video_id, languages=langs)
-                    else:
-                        transcript = YouTubeTranscriptApi.get_transcript(video_id)
-                    break
-                except Exception as te:
-                    transcript_error = str(te)
-                    continue
+            try:
+                transcript = await asyncio.to_thread(_fetch_transcript)
+            except Exception as te:
+                logger.info(f"youtube transcript: {type(te).__name__}: {str(te)[:200]}")
 
             if transcript:
-                text = " ".join(t["text"] for t in transcript)[:8000]
+                text = " ".join(s.text for s in transcript)[:12000]
                 return f"TRANSCRIPT:{text}"
 
             # Получаем название через oEmbed
@@ -3809,7 +3895,19 @@ async def run_agent(user_id: int, user_text: str, image_data: dict = None, send_
                         url = rest.split("\n")[0].strip()
                         tip = rest[len(url):].strip()
                         await send_photo(url, tip or None)
+                        import time as _t
+                        _last_generated_image[user_id] = (url, _t.time())
                         result = "Изображение сгенерировано и отправлено."
+                    elif result.startswith("VIDEO_URL:") and send_photo:
+                        await send_photo(result[len("VIDEO_URL:"):].strip(), None, video=True)
+                        result = "Видео сгенерировано и отправлено."
+                    elif result.startswith("PDF_READY:") and getattr(send_photo, "document", None) and user_id in _pending_pdf:
+                        _data, _fname = _pending_pdf.pop(user_id)
+                        await send_photo.document(_data, _fname)
+                        result = f"PDF отправлен в чат файлом ({result[len('PDF_READY:'):]} стр.). Текст документа в ответе не повторяй."
+                    elif result.startswith("PDF_READY:"):
+                        _pending_pdf.pop(user_id, None)
+                        result = "PDF здесь не отправить: попроси PDF в личном чате с ботом."
                     last_tool_result = result
                     tool_results.append({
                         "type": "tool_result",
@@ -4582,7 +4680,10 @@ async def cmd_about(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not args:
         await update.message.reply_text("Расскажи о себе — запомню навсегда.")
         return
-    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    try:
+        await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    except Exception as _e:  # сбой связи на «печатает» не роняет ответ (как в VELA)
+        logger.warning(f"send_chat_action: {_e}")
     injected = (
         f"Запомни о пользователе следующее — разбей на отдельные факты и сохрани каждый через memory_save. "
         f"После сохранения перечисли что именно запомнил.\n\n{args}"
@@ -4700,6 +4801,75 @@ def _take_pending_photo(user_id: int):
         return None
     _pending_photo_ts.pop(user_id, None)
     return _pending_photo.pop(user_id)
+
+
+# Модели картинок и видео, те же, что в VELA (src/modules/image_generation.py)
+IMAGE_MODEL = "fal-ai/nano-banana-2"
+IMAGE_EDIT_MODEL = "fal-ai/nano-banana-2/edit"
+VIDEO_T2V_MODEL = "bytedance/seedance-2.0/fast/text-to-video"
+VIDEO_I2V_MODEL = "bytedance/seedance-2.0/image-to-video"
+# Последняя сгенерированная картинка: user_id -> (url, время). Правка «сделай ярче»
+# после генерации берет ее, а не старое присланное фото
+_last_generated_image: dict = {}
+# Готовый PDF до отправки в чат: user_id -> (bytes, имя файла)
+_pending_pdf: dict = {}
+
+
+def _latest_user_photo(user_id: int):
+    """Последнее присланное фото из буфера вложений (dict с bytes) или None."""
+    att = _pending_attachments.get(user_id)
+    items = att if isinstance(att, list) else ([att] if att else [])
+    for it in reversed(items):
+        if (it.get("mime") or "").startswith("image/"):
+            return it
+    return None
+
+
+async def _source_image_url(user_id: int, from_original: bool = False):
+    """Исходник для правки и оживления: свежее из присланного фото и последней
+    сгенерированной картинки; from_original всегда берет присланное фото."""
+    photo = _latest_user_photo(user_id)
+    gen = _last_generated_image.get(user_id)
+    photo_ts = _pending_attachments_ts.get(user_id, 0)
+    if gen and not from_original and (photo is None or gen[1] >= photo_ts):
+        return gen[0]
+    if photo is not None:
+        if not photo.get("fal_url"):
+            import fal_client
+            os.environ["FAL_KEY"] = os.getenv("FAL_API_KEY", "")
+            photo["fal_url"] = await fal_client.upload_async(photo["bytes"], photo.get("mime") or "image/jpeg")
+        return photo["fal_url"]
+    return gen[0] if gen else None
+
+
+def _make_media_sender(message):
+    """Отправка картинки и видео в чат: скачивание с повтором, при сбое отправка по
+    ссылке, как в VELA (обрыв связи терял готовую картинку)."""
+    async def send(url: str, tip=None, video: bool = False):
+        data = None
+        for _ in range(2):
+            try:
+                data = await asyncio.to_thread(lambda: requests.get(url, timeout=60).content)
+                break
+            except Exception as e:
+                logger.warning(f"media download retry: {e}")
+        try:
+            if video:
+                await message.reply_video(video=data or url, caption=tip)
+            else:
+                await message.reply_photo(photo=data or url, caption=tip)
+        except Exception as e:
+            logger.warning(f"media send by bytes failed, sending by url: {e}")
+            if video:
+                await message.reply_video(video=url, caption=tip)
+            else:
+                await message.reply_photo(photo=url, caption=tip)
+
+    async def send_document(data: bytes, filename: str):
+        import io as _io
+        await message.reply_document(document=_io.BytesIO(data), filename=filename)
+    send.document = send_document
+    return send
 # Дедуп отправленных писем: {user_id: (signature, ts)}. Модель иногда вызывает
 # gmail_send дважды за один прогон (напр. не подтвердив цель) — не шлём дубль.
 _last_email_sent: dict = {}
@@ -4714,7 +4884,15 @@ async def _send_multi_album_reply(user_id: int):
 
 async def _process_media_group(group_id: str, context):
     """Обрабатывает альбом фото после накопления всех сообщений."""
-    await asyncio.sleep(1.5)  # Ждем пока придут все фото альбома
+    # Ждем, пока число фото перестанет расти (до 6 с): за фиксированные 1,5 с из альбома
+    # успевала дойти половина снимков (VELA, бот 48, 19.11.2026)
+    _last, _stable, _waited = -1, 0.0, 0.0
+    while _waited < 6.0 and _stable < 1.5:
+        await asyncio.sleep(0.5)
+        _waited += 0.5
+        _n = len((_media_group_buffer.get(group_id) or {}).get("photos", []))
+        _stable = _stable + 0.5 if _n == _last else 0.0
+        _last = _n
     if group_id not in _media_group_buffer:
         return
     data = _media_group_buffer.pop(group_id)
@@ -4765,9 +4943,7 @@ async def _process_media_group(group_id: str, context):
     image_data = {"media_type": "image/jpeg", "data": base64.b64encode(photos[0]).decode()}
     user_text = caption
 
-    async def send_photo(url: str, tip=None):
-        img_bytes = await asyncio.to_thread(lambda: requests.get(url, timeout=30).content)
-        await update.message.reply_photo(photo=img_bytes, caption=tip)
+    send_photo = _make_media_sender(update.message)
 
     try:
         reply = await asyncio.wait_for(
@@ -4994,9 +5170,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if image_data is None:
             image_data = _take_pending_photo(user_id)
 
-        async def send_photo(url: str, tip=None):
-            img_bytes = await asyncio.to_thread(lambda: requests.get(url, timeout=30).content)
-            await update.message.reply_photo(photo=img_bytes, caption=tip)
+        send_photo = _make_media_sender(update.message)
 
         transcript_with_context = f"🎤 {transcript}"
         if _ask:
@@ -5182,15 +5356,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if upload_to_drive:
             await _upload_to_drive(bytes(file_bytes), "photo.jpg", "image/jpeg", update, context)
             return
-        # Если есть текст — возможно img2img, загружаем на fal storage
-        if user_text and any(w in user_text.lower() for w in ["измени", "перерисуй", "стиль", "сделай", "apply", "transform", "edit"]):
-            try:
-                import fal_client
-                os.environ["FAL_KEY"] = os.getenv("FAL_API_KEY", "")
-                uploaded = fal_client.upload(bytes(file_bytes), "image/jpeg")
-                user_text = f"{user_text} [image_url:{uploaded}]"
-            except Exception:
-                pass
+        # Фото для правки и оживления грузится в fal лениво в _source_image_url
         # Добавляем фото в буфер вложений. Если прошло >5 минут с прошлого фото — сбрасываем буфер (новая тема)
         import time as _time
         now_ts = _time.time()
@@ -5305,11 +5471,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not image_data:
         image_data = _take_pending_photo(user_id)
 
-    await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    try:
+        await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
+    except Exception as _e:  # сбой связи на «печатает» не роняет ответ (как в VELA)
+        logger.warning(f"send_chat_action: {_e}")
 
-    async def send_photo(url: str, tip=None):
-        img_bytes = await asyncio.to_thread(lambda: requests.get(url, timeout=30).content)
-        await update.message.reply_photo(photo=img_bytes, caption=tip)
+    send_photo = _make_media_sender(update.message)
 
     try:
         reply = await asyncio.wait_for(
@@ -5346,7 +5513,7 @@ async def handle_inline_query(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     import uuid
 
-    async def _noop_send_photo(url: str, tip=None):
+    async def _noop_send_photo(url: str, tip=None, video: bool = False):
         pass
 
     try:
