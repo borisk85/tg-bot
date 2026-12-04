@@ -17,3 +17,4 @@ groq>=0.9.0
 httpx>=0.27.0
 PyMuPDF==1.24.13
 pymupdf-fonts==1.0.5
+Pillow>=10.0

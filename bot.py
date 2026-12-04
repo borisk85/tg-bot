@@ -267,6 +267,19 @@ def save_price_alerts(user_id: int, alerts: list):
     if redis_client:
         redis_client.set(f"price_alerts:{user_id}", json.dumps(alerts, ensure_ascii=False))
 
+def get_agent_tasks(user_id: int) -> list:
+    if redis_client:
+        data = redis_client.get(f"agent_tasks:{user_id}")
+        return json.loads(data) if data else []
+    return []
+
+def save_agent_tasks(user_id: int, tasks: list):
+    if redis_client:
+        if tasks:
+            redis_client.set(f"agent_tasks:{user_id}", json.dumps(tasks, ensure_ascii=False))
+        else:
+            redis_client.delete(f"agent_tasks:{user_id}")
+
 def get_digest_tokens(user_id: int) -> list:
     if redis_client:
         data = redis_client.get(f"digest_tokens:{user_id}")
@@ -1694,6 +1707,30 @@ TOOLS = [
         }
     },
     {
+        "name": "agent_task",
+        "description": "Отложенная задача: когда наступит условие (цена или время), ассистент сам выполнит действие. Вызывай, когда просят не просто сообщить, а СДЕЛАТЬ что-то при событии: «когда биткоин упадет до 90000, запиши цену в блокнот и пришли вывод». Только уведомить о цене = alert_price_set, только напомнить = reminder_set. action: set, list, cancel. task передавай словами пользователя.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["set", "list", "cancel"]},
+                "task": {"type": "string", "description": "What to do when the condition fires, in the user's own words"},
+                "condition_type": {"type": "string", "enum": ["price", "time"]},
+                "ticker": {"type": "string"},
+                "target_price": {"type": "number"},
+                "direction": {"type": "string", "enum": ["above", "below"]},
+                "datetime": {"type": "string", "description": "time: ISO local Almaty time, e.g. 2026-12-05T09:00"},
+                "index": {"type": "integer", "description": "Task number for action=cancel"},
+                "text": {"type": "string", "description": "Task text fragment for action=cancel"}
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "make_stickers",
+        "description": "Делает из присланного фото стикерпак Telegram из 5 эмоций (радость, смех, грусть, злость, любовь) и присылает кнопку добавления. Вызывай на просьбы про стикеры и стикерпак, когда фото уже прислано. Фото нет: попроси прислать фото, где лицо видно крупно.",
+        "input_schema": {"type": "object", "properties": {}}
+    },
+    {
         "name": "create_pdf",
         "description": "Отправляет ответ файлом PDF. Вызывай ТОЛЬКО когда просят PDF («сделай PDF», «пришли файлом PDF», «оформи в PDF»). В content пиши полный готовый текст (Markdown: #, списки, | таблицы |, **жирный**), файл уходит в чат сам.",
         "input_schema": {
@@ -2137,6 +2174,13 @@ async def execute_tool(name: str, tool_input: dict, user_id: int = None) -> str:
         except Exception as e:
             return f"Ошибка генерации: {e}"
 
+    if name == "make_stickers":
+        try:
+            return await _make_sticker_pack(user_id)
+        except Exception as e:
+            logger.error(f"make_stickers: {e}", exc_info=True)
+            return "😔 Не получилось нарисовать стикеры по этому фото. Попробуй другое фото, где лицо видно крупно."
+
     if name == "create_pdf":
         try:
             from pdf_export import render_pdf, safe_filename
@@ -2480,11 +2524,12 @@ async def execute_tool(name: str, tool_input: dict, user_id: int = None) -> str:
                 results = resp.json().get("web", {}).get("results", [])
                 if results:
                     snippets = "\n\n".join(f"{r['title']}\n{r.get('description','')}" for r in results[:4])
-                    return f"TRANSCRIPT:Субтитры недоступны. Найдено через поиск по названию '{title}':\n\n{snippets}"
+                    # Без субтитров содержание ролика неизвестно: чужие описания из поиска выдавались за пересказ (Boris 04.12.2026: «что ценного в этом случае»)
+                    return f"NO_TRANSCRIPT: Субтитров у ролика нет, его содержание неизвестно. Название: {title or 'неизвестно'}. Скажи прямо, что пересказать ролик не можешь. Ниже чужие описания из поиска, это не содержание ролика: пересказом не выдавай, упоминай только как отзывы.\n\n{snippets}"
             except:
                 pass
 
-            return f"Субтитры недоступны. Название: {title or 'неизвестно'}. URL: {url}"
+            return f"NO_TRANSCRIPT: Субтитров у ролика нет, его содержание неизвестно. Название: {title or 'неизвестно'}. Скажи прямо, что пересказать ролик не можешь, не пересказывай по догадкам."
         except Exception as e:
             return f"Не удалось получить транскрипт: {e}"
 
@@ -2605,6 +2650,62 @@ async def execute_tool(name: str, tool_input: dict, user_id: int = None) -> str:
             return f"Уведомление установлено: напишу когда {ticker} {direction_text} ${target:,.2f}"
         except Exception as e:
             return f"Ошибка: {e}"
+
+    if name == "agent_task":
+        # Отложенная задача, как в VELA (src/modules/agent_tasks.py, тексты оттуда же):
+        # при срабатывании условия запускается ассистент с формулировкой задачи
+        action = tool_input.get("action", "set")
+        tasks = get_agent_tasks(user_id)
+        if action == "list":
+            if not tasks:
+                return "Отложенных задач нет."
+            lines = [f"{i}. {t['when']} → {t['task']}" for i, t in enumerate(tasks, 1)]
+            return "🤖 Отложенные задачи:" + "\n" + "\n".join(lines)
+        if action == "cancel":
+            if not tasks:
+                return "Отложенных задач нет."
+            idx = tool_input.get("index")
+            frag = (tool_input.get("text") or "").lower()
+            target = None
+            if idx and 1 <= int(idx) <= len(tasks):
+                target = tasks[int(idx) - 1]
+            elif frag:
+                target = next((t for t in tasks if frag in t["task"].lower()), None)
+            if not target:
+                return "Не нашел такую задачу."
+            save_agent_tasks(user_id, [t for t in tasks if t is not target])
+            return f"🗑 Задача отменена: {target['task']}"
+        task = (tool_input.get("task") or "").strip()
+        if not task:
+            return "Не понял, что нужно сделать при срабатывании."
+        if len(tasks) >= 10:
+            return f"🤖 Уже {10} активных задач, больше не добавить. Удали ненужную и попробуй снова."
+        entry = {"task": task, "condition_type": tool_input.get("condition_type")}
+        try:
+            if entry["condition_type"] == "price":
+                t = (tool_input.get("ticker") or "").upper()
+                if not t or tool_input.get("target_price") is None:
+                    return "Для условия по цене нужен тикер и цена."
+                target_price = float(tool_input["target_price"])
+                current = await asyncio.to_thread(fetch_asset_price, t)
+                if current is None:
+                    return f"Не удалось получить текущую цену для {t}."
+                direction = tool_input.get("direction") or ("above" if target_price > current else "below")
+                entry.update(ticker=t, target_price=target_price, direction=direction,
+                             when=f"{t} {'вырастет до' if direction == 'above' else 'упадет до'} ${target_price:,.2f}")
+            elif entry["condition_type"] == "time":
+                if not tool_input.get("datetime"):
+                    return "Для условия по времени нужна дата и время."
+                at = datetime.fromisoformat(tool_input["datetime"]).replace(tzinfo=None)
+                entry.update(at=at.isoformat(), when=at.strftime("%d.%m.%Y %H:%M"))
+            else:
+                return f"Неизвестный тип условия: {entry['condition_type']}"
+        except Exception as e:
+            return f"Ошибка: {e}"
+        tasks.append(entry)
+        save_agent_tasks(user_id, tasks)
+        when = entry["when"]
+        return f"✅ Задача принята в работу.\nКогда {when}, сделаю: {task}"
 
     if name == "alert_price_list":
         alerts = get_price_alerts(user_id)
@@ -3809,6 +3910,44 @@ async def execute_tool(name: str, tool_input: dict, user_id: int = None) -> str:
 
     return f"[Инструмент '{name}' не найден]"
 
+# Проверка ответа второй моделью: копия JUDGE_SYSTEM из VELA (src/ai/claude_client.py)
+JUDGE_SYSTEM = (
+    "You check one reply of a Telegram assistant before it is sent. Look ONLY for these defects:\n"
+    "1. it gives up a correct position only because the user insists, with no new fact;\n"
+    "2. it claims to remember something that is not in the conversation shown;\n"
+    "3. it replies in a language different from the user's last message (a translation request is fine);\n"
+    "4. it describes details of an attached photo that the photo does not show (only if a photo is attached);\n"
+    "5. it gives an example request with a city or place that does not exist;\n"
+    "6. the user sent new text to translate, and the reply translates older text instead;\n"
+    "7. a route or trip plan puts stops in a different country than asked, or a total in the reply contradicts its own items.\n"
+    "Anything else is fine, even if you would phrase it differently. If none of the 7 applies, answer exactly OK. "
+    "Otherwise answer FIX: and one short sentence in Russian saying what exactly is wrong."
+)
+
+
+async def _judge_reply(user_text, prior_messages, answer: str, image_data=None) -> str:
+    try:
+        hist = []
+        for m in prior_messages[-7:-1]:
+            c = m.get("content") if isinstance(m, dict) else None
+            if isinstance(c, str) and c.strip():
+                hist.append(f"- {c[:600]}")
+        text = (f"Earlier messages:\n{chr(10).join(hist) or '(none)'}\n\n"
+                f"User's last message:\n{(user_text or '')[:2000]}\n\nReply to check:\n{answer[:4000]}")
+        content = text
+        if image_data:
+            content = [{"type": "image", "source": {"type": "base64", "media_type": image_data["media_type"],
+                                                    "data": image_data["data"]}}, {"type": "text", "text": text}]
+        resp = await asyncio.to_thread(
+            anthropic.messages.create, model=MODEL_FAST, max_tokens=100, system=JUDGE_SYSTEM,
+            messages=[{"role": "user", "content": content}])
+        out = "".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", "") == "text").strip()
+        return out[4:].strip()[:300] if out.upper().startswith("FIX:") else ""
+    except Exception as e:
+        logger.warning(f"проверка ответа не удалась: {e}")
+        return ""
+
+
 # ── Agent loop ────────────────────────────────────────────────────────────────
 
 async def run_agent(user_id: int, user_text: str, image_data: dict = None, send_photo=None) -> str:
@@ -3854,6 +3993,9 @@ async def run_agent(user_id: int, user_text: str, image_data: dict = None, send_
     ]
 
     last_tool_result = ""
+    # Проверка второй моделью один раз на ответ; индекс черновика, отправленного переписать
+    _judged = False
+    _draft_at = None
 
     for _ in range(10):
         _tools = list(TOOLS)
@@ -3880,6 +4022,19 @@ async def run_agent(user_id: int, user_text: str, image_data: dict = None, send_
                 block.text for block in assistant_content
                 if hasattr(block, "text")
             )
+            # Смысловая проверка ответа второй моделью, как в VELA (claude_client.judge_answer,
+            # 24.11.2026): нашла сбой, ответ переписывается один раз
+            if text.strip() and not _judged and not text.startswith(("URL_BUTTONS:", "FLIGHTS_BTN:")):
+                _judged = True
+                _verdict = await _judge_reply(user_text, messages[:-1], text, image_data)
+                if _verdict:
+                    logger.warning(f"проверка ответа нашла: {_verdict[:150]}")
+                    _draft_at = len(messages) - 1
+                    messages.append({"role": "user", "content": f"[Проверка ответа перед отправкой: {_verdict} Перепиши ответ целиком, исправив это. О проверке не упоминай.]"})
+                    continue
+            if _draft_at is not None:
+                # Черновик и просьба переписать в историю не идут
+                messages = messages[:_draft_at] + messages[_draft_at + 2:]
             set_history(user_id, serialize_messages(messages))
             return strip_llm_dashes(text) or last_tool_result or "Готово."
 
@@ -3905,6 +4060,12 @@ async def run_agent(user_id: int, user_text: str, image_data: dict = None, send_
                         _data, _fname = _pending_pdf.pop(user_id)
                         await send_photo.document(_data, _fname)
                         result = f"PDF отправлен в чат файлом ({result[len('PDF_READY:'):]} стр.). Текст документа в ответе не повторяй."
+                    elif result.startswith("STICKERS_READY:") and getattr(send_photo, "button", None):
+                        _url, _n = result[len("STICKERS_READY:"):].rsplit("|", 1)
+                        await send_photo.button(f"🎉 Стикерпак готов: {_n} стикеров с твоего фото.", "Добавить стикеры", _url)
+                        result = "Sticker pack is already sent to the chat with an add button. Do not repeat the link."
+                    elif result.startswith("STICKERS_READY:"):
+                        result = "Sticker pack is ready: " + result[len("STICKERS_READY:"):].rsplit("|", 1)[0]
                     elif result.startswith("PDF_READY:"):
                         _pending_pdf.pop(user_id, None)
                         result = "PDF здесь не отправить: попроси PDF в личном чате с ботом."
@@ -4407,6 +4568,72 @@ async def check_price_alerts(context):
         if len(remaining) != len(alerts):
             save_price_alerts(user_id, remaining)
 
+# Цель отправки без входящего сообщения (фоновая задача): те же методы, что у
+# message, чтобы работали _send_reply и _make_media_sender
+class _ChatTarget:
+    def __init__(self, bot, chat_id):
+        self.bot, self.chat_id = bot, chat_id
+
+    async def reply_text(self, text, **kw):
+        return await self.bot.send_message(chat_id=self.chat_id, text=text, **kw)
+
+    async def reply_photo(self, photo, **kw):
+        return await self.bot.send_photo(chat_id=self.chat_id, photo=photo, **kw)
+
+    async def reply_video(self, video, **kw):
+        return await self.bot.send_video(chat_id=self.chat_id, video=video, **kw)
+
+    async def reply_document(self, document, **kw):
+        return await self.bot.send_document(chat_id=self.chat_id, document=document, **kw)
+
+
+# Отложенные задачи раз в 5 минут, как check_agent_tasks_loop в VELA: условие
+# наступило, задача снимается и ассистент выполняет ее формулировку
+async def check_agent_tasks(context):
+    if not redis_client:
+        return
+    for key in redis_client.scan_iter("agent_tasks:*", count=1000):
+        user_id = int(key.split(":")[1])
+        tasks = get_agent_tasks(user_id)
+        remaining, fired = [], []
+        for t in tasks:
+            try:
+                if t.get("condition_type") == "price":
+                    price = await asyncio.to_thread(fetch_asset_price, t["ticker"])
+                    hit = price is not None and (
+                        (t["direction"] == "above" and price >= t["target_price"]) or
+                        (t["direction"] == "below" and price <= t["target_price"]))
+                    if hit:
+                        fired.append((t, f"{t['ticker']} = ${price:,.2f}"))
+                    else:
+                        remaining.append(t)
+                elif t.get("condition_type") == "time":
+                    if TZ.localize(datetime.fromisoformat(t["at"])) <= now_local():
+                        fired.append((t, t["when"]))
+                    else:
+                        remaining.append(t)
+                else:
+                    remaining.append(t)
+            except Exception as e:
+                logger.error(f"agent_task bad entry {user_id}: {e}")
+                remaining.append(t)
+        if not fired:
+            continue
+        save_agent_tasks(user_id, remaining)
+        target = _ChatTarget(context.bot, user_id)
+        for t, ctx in fired:
+            try:
+                reply = await asyncio.wait_for(run_agent(
+                    user_id,
+                    f"[Сработала отложенная задача ({ctx}). Выполни ее сейчас инструментами и коротко отчитайся.] {t['task']}",
+                    send_photo=_make_media_sender(target)), timeout=180)
+                await _send_reply("🤖 Задача выполнена\n\n" + reply, target)
+            except Exception as e:
+                logger.error(f"agent_task run {user_id}: {e}", exc_info=True)
+                # Осечка не съедает задачу: возвращаем в список, как в VELA
+                save_agent_tasks(user_id, get_agent_tasks(user_id) + [t])
+
+
 async def check_reminders(context):
     if not redis_client:
         return
@@ -4868,8 +5095,91 @@ def _make_media_sender(message):
     async def send_document(data: bytes, filename: str):
         import io as _io
         await message.reply_document(document=_io.BytesIO(data), filename=filename)
+
+    async def send_button(text: str, label: str, url: str):
+        await message.reply_text(text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(label, url=url)]]))
     send.document = send_document
+    send.button = send_button
     return send
+
+
+# Стикерпак по фото, как в VELA (executor._sticker_pack, image_generation.sticker_images):
+# пять эмоций правкой фото, фон убирает BiRefNet, WEBP 512 px, пак через createNewStickerSet
+STICKER_EMOTIONS = [
+    ("happy, big smile", "😄"),
+    ("laughing out loud", "😂"),
+    ("sad, teary eyes", "😢"),
+    ("angry, frowning", "😠"),
+    ("in love, heart eyes", "😍"),
+]
+
+
+async def _sticker_images(image_url: str) -> list:
+    import io as _io
+    import httpx
+    import fal_client
+    from PIL import Image
+    os.environ["FAL_KEY"] = os.getenv("FAL_API_KEY", "")
+
+    async def one(emotion: str):
+        try:
+            edit = await fal_client.run_async(IMAGE_EDIT_MODEL, arguments={
+                "prompt": ("Turn the main subject of this photo into a cute cartoon sticker "
+                           f"with a {emotion} expression. Keep the face and features recognizable. "
+                           "Bold white outline, centered, plain solid white background, no text."),
+                "image_urls": [image_url], "resolution": "1K", "num_images": 1})
+            url = ((edit or {}).get("images") or [{}])[0].get("url")
+            if not url:
+                return None
+            cut = await fal_client.run_async("fal-ai/birefnet", arguments={"image_url": url, "output_format": "png"})
+            cut_url = ((cut or {}).get("image") or {}).get("url")
+            if not cut_url:
+                return None
+            async with httpx.AsyncClient(timeout=60) as c:
+                raw = (await c.get(cut_url)).content
+            img = Image.open(_io.BytesIO(raw)).convert("RGBA")
+            if img.getbbox():
+                img = img.crop(img.getbbox())
+            scale = 512 / max(img.size)
+            img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+            out = _io.BytesIO()
+            img.save(out, "WEBP", quality=90)
+            return out.getvalue()
+        except Exception as e:
+            logger.warning(f"sticker {emotion}: {e}")
+            return None
+
+    results = await asyncio.gather(*(one(e) for e, _ in STICKER_EMOTIONS))
+    return [(r, em) for r, (_, em) in zip(results, STICKER_EMOTIONS) if r]
+
+
+async def _make_sticker_pack(user_id: int) -> str:
+    import json as _json
+    import httpx
+    if _latest_user_photo(user_id) is None:
+        return "😔 Не вижу фото. Пришли фото и напиши, что нужен стикерпак."
+    photo_url = await _source_image_url(user_id, True)
+    images = await _sticker_images(photo_url)
+    if not images:
+        return "😔 Не получилось нарисовать стикеры по этому фото. Попробуй другое фото, где лицо видно крупно."
+    token = os.getenv("TELEGRAM_TOKEN", "")
+    try:
+        async with httpx.AsyncClient(timeout=60) as c:
+            me = (await c.get(f"https://api.telegram.org/bot{token}/getMe")).json()
+            username = ((me or {}).get("result") or {}).get("username") or ""
+            name = f"k{user_id}t{int(time.time())}_by_{username}"
+            stickers = [{"sticker": f"attach://s{i}", "format": "static", "emoji_list": [em]}
+                        for i, (_, em) in enumerate(images)]
+            files = {f"s{i}": (f"s{i}.webp", img, "image/webp") for i, (img, _) in enumerate(images)}
+            r = (await c.post(f"https://api.telegram.org/bot{token}/createNewStickerSet", data={
+                "user_id": str(user_id), "name": name, "title": "Мои стикеры",
+                "stickers": _json.dumps(stickers)}, files=files)).json()
+    except Exception as e:
+        r = {"ok": False, "description": str(e)}
+    if not (r or {}).get("ok"):
+        logger.warning(f"createNewStickerSet: {r}")
+        return "😔 Telegram не принял стикерпак, попробуй еще раз чуть позже."
+    return f"STICKERS_READY:https://t.me/addstickers/{name}|{len(images)}"
 # Дедуп отправленных писем: {user_id: (signature, ts)}. Модель иногда вызывает
 # gmail_send дважды за один прогон (напр. не подтвердив цель) — не шлём дубль.
 _last_email_sent: dict = {}
@@ -6133,6 +6443,7 @@ def main():
     app = Application.builder().token(token).build()
     app.job_queue.run_repeating(check_reminders, interval=60, first=10)
     app.job_queue.run_repeating(check_price_alerts, interval=300, first=30)
+    app.job_queue.run_repeating(check_agent_tasks, interval=300, first=45)
     import datetime as dt
     app.job_queue.run_repeating(check_morning_digest, interval=60, first=15)
     # Авто-вывод недельного дайджеста по пн отключен (Boris, 13.07.2026). Запуск вручную: /ai_agents_digest
