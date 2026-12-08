@@ -172,19 +172,25 @@ def find_cheap(origin, destination=None):
 
 
 def _money(v):
-    return f"{int(round(v)):,}".replace(",", " ") + " ₸"
+    return f"{int(round(v)):,}".replace(",", " ") + " ₸"
 
 
-def format_deal(d):
+MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+
+
+def _esc(t):
+    return html.escape(t or "", quote=False)
+
+
+def format_deal(d, show_origin=False):
+    """Одна находка цены: жирное направление, цена, зачеркнутая обычная, скидка, ссылка."""
     o, t = d["origin"], d["destination"]
-    dt = d["depart_date"][:10]
-    y, m, day = dt.split("-")
+    y, m, day = d["depart_date"][:10].split("-")
     link = f"https://www.aviasales.kz/search/{o}{day}{m}{t}1"
     changes = "прямой" if not d.get("number_of_changes") else f"пересадок: {d['number_of_changes']}"
-    return (f"🔥 {city_name(o)} → {city_name(t)} {_money(d['value'])} "
-            f"(обычно около {_money(d['median'])}, −{d['off']}%)\n"
-            f"{day}.{m}.{y}, {changes}\n"
-            f"Купить: {link}")
+    place = city_name(o) if show_origin else city_name(t)
+    return (f"<b>{_esc(place)}</b>  {_money(d['value'])}  <s>{_money(d['median'])}</s>  <b>−{d['off']}%</b>\n"
+            f"{int(day)} {MONTHS[int(m) - 1]} · {changes} · <a href=\"{link}\">купить</a>")
 
 
 # ── Источник 2: каналы ───────────────────────────────────────────────────────
@@ -231,32 +237,69 @@ def _hot_blocks(text, cities):
             if "🔥" in b and any(_mentions(b, c) for c in cities)]
 
 
+ROUTE_RE = re.compile(r"^\((.+->.+)\)$")
+PRICE_RE = re.compile(r"(\d\d\.\d\d)(?:\s*-\s*(\d\d\.\d\d))?\s*[-=]\s*(\d[\d ]*\d)")
+
+
+def _charter_routes(text, cities):
+    """Сводка чартера -> [(маршрут, [(даты, цена)])], только рейсы своего города с 🔥."""
+    routes, cur = [], None
+    for line in text.splitlines():
+        line = line.strip()
+        m = ROUTE_RE.match(line)
+        if m:
+            name = " → ".join(x.strip() for x in m.group(1).split("->"))
+            cur = (name, []) if any(_mentions(name, c) for c in cities) else None
+            if cur:
+                routes.append(cur)
+            continue
+        if cur and "🔥" in line:
+            pm = PRICE_RE.search(line)
+            if pm:
+                dates = pm.group(1) + (f"–{pm.group(2)}" if pm.group(2) else "")
+                cur[1].append((dates, int(pm.group(3).replace(" ", ""))))
+    return [(n, ps) for n, ps in routes if ps]
+
+
 def format_post(p, cities=()):
-    hot = _hot_blocks(p["text"], cities) if "🔥" in p["text"] else []
-    # в сводке чартеров показываются только рейсы своего города с 🔥, а не весь пост
-    lines = [l for l in ("\n".join(hot) if hot else p["text"]).splitlines() if l.strip()]
-    head = "\n".join(lines[:12] if hot else lines[:8])
-    if len(head) > 700:
-        head = head[:700] + "…"
-    return f"📣 {head}\n\nИсточник: {p['url']}"
+    """Пост канала: для чартера маршруты с ценами, для акции заголовок и строка текста."""
+    src = f"<a href=\"{p['url']}\">@{p['id'].split('/')[0]}</a>"
+    routes = _charter_routes(p["text"], cities) if "🔥" in p["text"] else []
+    if routes:
+        parts = []
+        for name, prices in routes:
+            line = "\n".join(f"{d} · {_money(v)}" for d, v in prices[:3])
+            parts.append(f"<b>{_esc(name)}</b>\n{line}")
+        return "\n".join(parts) + f"\n{src}"
+    lines = [l.strip() for l in p["text"].splitlines() if l.strip()]
+    title = lines[0] if lines else ""
+    body = " ".join(lines[1:3])
+    if len(body) > 180:
+        body = body[:180].rsplit(" ", 1)[0] + "…"
+    return f"<b>{_esc(title)}</b>\n{_esc(body)}\n{src}" if body else f"<b>{_esc(title)}</b>\n{src}"
 
 
 # ── Проход сканера ───────────────────────────────────────────────────────────
 
 def collect(cfg):
-    """Все находки для настроек: [(ключ_дедупа, текст)]. Ошибки источников не роняют проход."""
+    """Все находки: [{key, section, html}]. Ошибки источников не роняют проход."""
     city, back = cfg.get("city") or DEFAULT_CITY, cfg.get("back")
     out = []
-    try:
-        deals = find_cheap(city)[:MAX_PER_SCAN]
-        if back:
-            deals += find_cheap(back, city)[:MAX_PER_SCAN]
-        for d in deals:
+
+    def add_deals(deals, section, show_origin):
+        for d in deals[:MAX_PER_SCAN]:
             # без цены в ключе: колебание на 100 ₸ по тому же рейсу не шлется повторно
-            out.append((f"tp:{d['origin']}{d['destination']}{d['depart_date'][:10]}",
-                        format_deal(d)))
+            out.append({"key": f"tp:{d['origin']}{d['destination']}{d['depart_date'][:10]}",
+                        "section": section, "html": format_deal(d, show_origin)})
+    try:
+        add_deals(find_cheap(city), "out", False)
     except Exception as e:
         logger.warning(f"fly: цены недоступны: {e}")
+    if back:
+        try:
+            add_deals(find_cheap(back, city), "back", True)
+        except Exception as e:
+            logger.warning(f"fly: цены обратно недоступны: {e}")
     cities = [city] + ([back] if back else [])
     cutoff = datetime.now(timezone.utc) - timedelta(hours=POST_MAX_AGE_H)
     sent_posts = 0
@@ -268,25 +311,51 @@ def collect(cfg):
                 if p["date"] and p["date"] < cutoff:
                     continue
                 if is_deal_post(p["text"], cities):
-                    out.append((f"tg:{p['id']}", format_post(p, cities)))
+                    out.append({"key": f"tg:{p['id']}", "section": "post",
+                                "html": format_post(p, cities)})
                     sent_posts += 1
         except Exception as e:
             logger.warning(f"fly: канал {ch} недоступен: {e}")
     return out
 
 
+def build_digest(items, cfg):
+    """Одна сводка вместо пачки сообщений: разделы с заголовками, пустая строка между находками.
+    Возвращает список сообщений (длинная сводка режется по находкам под лимит Telegram 4096)."""
+    city = city_name(cfg.get("city") or DEFAULT_CITY)
+    titles = {"out": f"✈️ <b>Дешево из {_esc(city_name(cfg.get('city') or DEFAULT_CITY, 'ro'))}</b>",
+              "back": f"↩️ <b>Обратно в {_esc(city)}</b>",
+              "post": "📣 <b>Горящие чартеры и акции</b>"}
+    blocks = []
+    for sec in ("out", "back", "post"):
+        sec_items = [i["html"] for i in items if i["section"] == sec]
+        if sec_items:
+            blocks.append([titles[sec]] + sec_items)
+    messages, cur = [], ""
+    for block in blocks:
+        for n, piece in enumerate(block):
+            sep = "" if not cur else ("\n\n\n" if n == 0 else "\n\n")
+            if len(cur) + len(sep) + len(piece) > 3900:
+                messages.append(cur)
+                cur, sep = (block[0] + "\n\n" if n else ""), ""
+            cur += sep + piece
+    if cur:
+        messages.append(cur)
+    return messages
+
+
 async def scan_user(bot, rc, uid, cfg):
     found = await asyncio.to_thread(collect, cfg)
-    sent = 0
-    for key, text in found:
-        if _seen(rc, uid, key):
-            continue
+    fresh = [i for i in found if not _seen(rc, uid, i["key"])]
+    if not fresh:
+        return 0
+    for text in build_digest(fresh, cfg):
         try:
-            await bot.send_message(chat_id=uid, text=text, disable_web_page_preview=True)
-            sent += 1
+            await bot.send_message(chat_id=uid, text=text, parse_mode="HTML",
+                                   disable_web_page_preview=True)
         except Exception as e:
             logger.error(f"fly: отправка не удалась: {e}")
-    return sent
+    return len(fresh)
 
 
 def make_job(get_rc, allowed_users):
@@ -307,10 +376,10 @@ def make_job(get_rc, allowed_users):
 def menu_text(cfg):
     city = cfg.get("city") or DEFAULT_CITY
     back = cfg.get("back")
-    return ("✈️ Дешевые билеты и акции\n"
-            f"Сканер: {'включен' if cfg.get('on') else 'выключен'}\n"
-            f"Город вылета: {city_name(city)}\n"
-            f"Обратный путь: {city_name(back) + ' → ' + city_name(city) if back else 'не задан'}\n\n"
+    return ("✈️ <b>Дешевые билеты и акции</b>\n\n"
+            f"Сканер: <b>{'🟢 включен' if cfg.get('on') else '⚪️ выключен'}</b>\n"
+            f"Город вылета: <b>{_esc(city_name(city))}</b>\n"
+            f"Обратный путь: <b>{_esc(city_name(back) + ' → ' + city_name(city)) if back else 'не задан'}</b>\n\n"
             "Сменить город: /fly_city Астана\n"
             "Обратный билет: /fly_back Стамбул")
 
@@ -327,7 +396,7 @@ def make_handlers(get_rc, allowed_users):
     async def _menu(update, context, note=""):
         cfg = get_cfg(get_rc(), update.effective_user.id)
         text = (note + "\n\n" if note else "") + menu_text(cfg)
-        await update.message.reply_text(text, reply_markup=menu_kb(cfg))
+        await update.message.reply_text(text, reply_markup=menu_kb(cfg), parse_mode="HTML")
 
     async def cmd_fly(update, context):
         if update.effective_user.id not in allowed_users:
@@ -386,7 +455,7 @@ def make_handlers(get_rc, allowed_users):
         save_cfg(rc, uid, cfg)
         await q.answer("Включен, ищу" if q.data == "fly:toggle" and cfg["on"] else "Готово")
         try:
-            await q.edit_message_text(menu_text(cfg), reply_markup=menu_kb(cfg))
+            await q.edit_message_text(menu_text(cfg), reply_markup=menu_kb(cfg), parse_mode="HTML")
         except Exception:
             pass
         if q.data == "fly:toggle" and cfg["on"]:
