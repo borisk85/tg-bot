@@ -201,8 +201,8 @@ def format_deal(d):
     link = f"https://www.aviasales.kz/search/{o}{day}{m}{t}1"
     changes = "прямой" if not d.get("number_of_changes") else f"пересадок: {d['number_of_changes']}"
     return (f"🔥 <b>{_esc(city_name(o))} → {_esc(city_name(t))}</b>\n"
-            f"▫️ <b>{_money(d['value'])}</b>  вместо <s>{_money(d['median'])}</s>  (−{d['off']}%)\n"
-            f"▫️ {int(day)} {MONTHS[int(m) - 1]} · {changes}\n"
+            f"— <b>{_money(d['value'])}</b>  вместо <s>{_money(d['median'])}</s>  (−{d['off']}%)\n"
+            f"— {int(day)} {MONTHS[int(m) - 1]} · {changes}\n"
             f"👉 <a href=\"{link}\">Купить на Aviasales</a>")
 
 
@@ -276,7 +276,7 @@ def is_promo_post(text, cities, targets=()):
 
 
 def format_charter(name, prices, src_url, src_name):
-    rows = "\n".join(f"▫️ {d} — <b>{_money(v)}</b>" for d, v in prices[:4])
+    rows = "\n".join(f"— {d} · <b>{_money(v)}</b>" for d, v in prices[:4])
     return f"🔥 <b>{_esc(name)}</b>\n{rows}\n👉 <a href=\"{src_url}\">{_esc(src_name)}</a>"
 
 
