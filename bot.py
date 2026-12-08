@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from anthropic import Anthropic
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram import InlineQueryResultArticle, InputTextMessageContent
-from telegram.ext import Application, MessageHandler, CommandHandler, InlineQueryHandler, filters, ContextTypes
+from telegram.ext import Application, MessageHandler, CommandHandler, InlineQueryHandler, CallbackQueryHandler, filters, ContextTypes
 
 import re
 import html
@@ -4822,6 +4822,7 @@ _MENU_CMDS_RU = [
     ("notes", "короткие заметки, идеи, мысли"),
     ("reddit", "Свежие треды Reddit с болью под коммент"),
     ("rc", "Reddit-коммент по треду (текст + фото)"),
+    ("fly", "Дешевые билеты и акции"),
     ("en", "Меню на английском"),
     ("ru", "Меню на русском"),
 ]
@@ -4836,6 +4837,7 @@ _MENU_CMDS_EN = [
     ("notes", "Notes in the notepad"),
     ("reddit", "Fresh Reddit threads with pain to comment on"),
     ("rc", "Reddit comment by thread (text + photo)"),
+    ("fly", "Cheap flights and deals"),
     ("en", "Switch menu to English"),
     ("ru", "Switch menu to Russian"),
 ]
@@ -6446,6 +6448,18 @@ def main():
     app.job_queue.run_repeating(check_agent_tasks, interval=300, first=45)
     import datetime as dt
     app.job_queue.run_repeating(check_morning_digest, interval=60, first=15)
+    # Сканер дешевых билетов (/fly): отдельный модуль, сбой импорта не роняет бота
+    try:
+        import flight_scanner as _fs
+        app.job_queue.run_repeating(_fs.make_job(lambda: redis_client, ALLOWED_USERS),
+                                    interval=_fs.SCAN_INTERVAL, first=120)
+        _fly, _fly_city, _fly_back, _fly_btn = _fs.make_handlers(lambda: redis_client, ALLOWED_USERS)
+        app.add_handler(CommandHandler("fly", _fly))
+        app.add_handler(CommandHandler("fly_city", _fly_city))
+        app.add_handler(CommandHandler("fly_back", _fly_back))
+        app.add_handler(CallbackQueryHandler(_fly_btn, pattern=r"^fly:"))
+    except Exception as e:
+        logger.error(f"flight_scanner не подключен: {e}", exc_info=True)
     # Авто-вывод недельного дайджеста по пн отключен (Boris, 13.07.2026). Запуск вручную: /ai_agents_digest
     # app.job_queue.run_daily(send_weekly_ai_digest, time=dt.time(hour=12, minute=0, tzinfo=TZ), days=(1,))  # 1=пн (0=вс в ptb)
     app.add_handler(CommandHandler("start", cmd_start))
