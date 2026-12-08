@@ -6453,10 +6453,11 @@ def main():
         import flight_scanner as _fs
         app.job_queue.run_repeating(_fs.make_job(lambda: redis_client, ALLOWED_USERS),
                                     interval=_fs.SCAN_INTERVAL, first=120)
-        _fly, _fly_city, _fly_back, _fly_btn = _fs.make_handlers(lambda: redis_client, ALLOWED_USERS)
+        _fly, _fly_city, _fly_back, _fly_to, _fly_btn = _fs.make_handlers(lambda: redis_client, ALLOWED_USERS)
         app.add_handler(CommandHandler("fly", _fly))
         app.add_handler(CommandHandler("fly_city", _fly_city))
         app.add_handler(CommandHandler("fly_back", _fly_back))
+        app.add_handler(CommandHandler("fly_to", _fly_to))
         app.add_handler(CallbackQueryHandler(_fly_btn, pattern=r"^fly:"))
     except Exception as e:
         logger.error(f"flight_scanner не подключен: {e}", exc_info=True)
