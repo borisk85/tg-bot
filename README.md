@@ -1,12 +1,12 @@
 # Personal AI Assistant for Telegram
 
-> Production AI assistant with 25+ integrated tools, long-term memory, and voice input. Built with Claude API and Python.
+> Production AI assistant with 70+ tools, long-term memory, and voice input. Built with Claude API and Python.
 
 [![Python](https://img.shields.io/badge/Python-3.12-blue)](https://python.org) [![Claude API](https://img.shields.io/badge/Claude-API-orange)](https://anthropic.com) [![Railway](https://img.shields.io/badge/Deploy-Railway-purple)](https://railway.app)
 
 ## What it does
 
-Personal AI assistant living in Telegram. Handles natural-language requests across 25+ integrations: Gmail, Google Calendar, Google Tasks, Google Drive, Brave Search, weather, crypto prices, stock quotes, fal.ai image generation, Groq Whisper voice-to-text. Maintains long-term memory across sessions — facts are stored in Redis and injected into every system prompt.
+Personal AI assistant living in Telegram. Handles natural-language requests through 70+ tools: Gmail, Google Calendar, Google Tasks, Google Drive, Notion, Brave Search, flight search, price alerts, YouTube summaries, weather, crypto prices, stock quotes, fal.ai image generation, Groq Whisper voice-to-text. Maintains long-term memory across sessions — facts are stored in Redis and injected into every system prompt.
 
 - "What's on my calendar this week?" → Google Calendar
 - "Read my emails from Amazon" → Gmail
@@ -17,7 +17,7 @@ Personal AI assistant living in Telegram. Handles natural-language requests acro
 
 ## Architecture
 
-Single-file Python bot ([bot.py](bot.py), 3500 lines) built around a stateful agent loop. Each incoming message starts a `run_agent()` call that drives Claude through up to 10 tool-use iterations until it reaches `end_turn`. `execute_tool()` dispatches tool calls to 25+ handler functions covering Google Workspace APIs, financial data, web search, and file handling. Conversation history (last 60 messages, 7-day TTL) and long-term user memory are persisted in Redis. python-telegram-bot v21 handles all Telegram events asynchronously.
+Single-file Python bot ([bot.py](bot.py), 6500 lines) built around a stateful agent loop. Each incoming message starts a `run_agent()` call that drives Claude through up to 10 tool-use iterations until it reaches `end_turn`. `execute_tool()` dispatches tool calls to 70+ handlers covering Google Workspace APIs, financial data, web search, and file handling. Conversation history (last 60 messages, 7-day TTL) and long-term user memory are persisted in Redis. python-telegram-bot v21 handles all Telegram events asynchronously.
 
 ```mermaid
 flowchart LR
@@ -33,7 +33,7 @@ flowchart LR
 
 ## Tech stack
 
-**Core:** Python 3.12, Claude API (`claude-sonnet-4-6`, agent loop with tool use), Redis  
+**Core:** Python 3.12, Claude API (`claude-sonnet-5-5` for the agent loop, `claude-haiku-5-5` for fast tasks), Redis  
 **Voice:** Groq Whisper Large V3  
 **Integrations:** Gmail API, Google Calendar API, Google Tasks API, Google Drive API, Brave Search, CoinGecko, Binance, yfinance, fal.ai FLUX  
 **Infrastructure:** Railway (auto-deploy on git push)
@@ -51,10 +51,10 @@ flowchart LR
 
 ## Code highlights
 
-- [bot.py:2441](bot.py#L2441) — `run_agent()`: agent loop, up to 10 Claude API iterations
-- [bot.py:1059](bot.py#L1059) — `execute_tool()`: tool dispatcher, 25+ handlers
-- [bot.py:481](bot.py#L481) — `TOOLS`: tool schema definitions for Claude function calling
-- [bot.py:50](bot.py#L50) — Redis memory layer: history, reminders, price alerts, long-term facts
+- [bot.py:3953](bot.py#L3953) — `run_agent()`: agent loop, up to 10 Claude API iterations
+- [bot.py:1762](bot.py#L1762) — `execute_tool()`: tool dispatcher, 70+ handlers
+- [bot.py:904](bot.py#L904) — `TOOLS`: tool schema definitions for Claude function calling
+- [bot.py:71](bot.py#L71) — Redis memory layer: history, reminders, price alerts, long-term facts
 
 ## Local setup
 
